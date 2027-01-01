@@ -19,10 +19,11 @@ on:
       - 'THIRD_PARTY_NOTICES.md'
   workflow_dispatch:
     inputs:
-      all_abis:
-        description: Also build ARMv7, x86 and x86_64
-        type: boolean
-        default: false
+      profile:
+        description: Build profile (fast skips ThinLTO and is much quicker)
+        type: choice
+        options: [release, fast]
+        default: release
 
 permissions:
   contents: read
@@ -41,10 +42,11 @@ jobs:
       matrix:
         abi: ${{ fromJSON(inputs.all_abis && '["arm64-v8a","armeabi-v7a","x86","x86_64"]' || '["arm64-v8a"]') }}
     env:
-      CARGO_BUILD_JOBS: '2'
+      CARGO_BUILD_JOBS: '4'
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_TARGET_DIR: ${{ github.workspace }}/.local/ci-target
-      HORIZON_TELEMETRY_URL: 'off'
+      PROFILE: ${{ inputs.profile || 'release' }}
+
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
@@ -79,10 +81,13 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
+            ~/.rustup/toolchains
             .local/ci-target
-          key: android-dev-${{ runner.os }}-${{ matrix.abi }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'packaging/android/build.gradle') }}-${{ github.sha }}
+            .local/android/minecraft
+          key: android-dev-${{ runner.os }}-${{ matrix.abi }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'packaging/android/build.gradle', 'research-lock.json') }}
           restore-keys: |
             android-dev-${{ runner.os }}-${{ matrix.abi }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'packaging/android/build.gradle') }}-
+            android-dev-${{ runner.os }}-${{ matrix.abi }}-
       - name: Check public source and packaging boundaries
         run: |
           python3 tools/check_public_tree.py
@@ -93,7 +98,7 @@ jobs:
         env:
           ABI: ${{ matrix.abi }}
         run: |
-          python3 tools/android_build.py --abi "$ABI" --public --profile release \
+          python3 tools/android_build.py --abi "$ABI" --public --profile "$PROFILE" \
             --sdk "$ANDROID_HOME" --java-home "${JAVA_HOME_17_X64:-$JAVA_HOME}" --gradle "$(command -v gradle)" \
             --ndk-version 28.2.13676358 --build-tools-version 35.0.0 \
             --dev-build "${GITHUB_RUN_NUMBER}.${GITHUB_SHA:0:12}" \
@@ -114,12 +119,13 @@ jobs:
           (out / 'SHA256SUMS.txt').write_text(f'{hashlib.sha256(apk.read_bytes()).hexdigest()}  {name}\n')
           for source, dest in [('LICENSE', 'LICENSE.txt'), ('THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_NOTICES.md')]:
               shutil.copyfile(source, out / dest)
-          (out / 'BUILD.json').write_text(json.dumps({'commit': sha, 'abi': abi, 'profile': 'release',
+          (out / 'BUILD.json').write_text(json.dumps({'commit': sha, 'abi': abi, 'profile': os.environ.get('PROFILE', 'release'),
               'package': 'dev.horizon.android.dev', 'experimental': True,
               'run': f'https://github.com/{os.environ["GITHUB_REPOSITORY"]}/actions/runs/{os.environ["GITHUB_RUN_ID"]}'}, indent=2) + '\n')
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
               summary.write(f'### Dev APK: {abi}\n\nCommit: `{sha}`. Optimized release profile; experimental build.\n\n'
-                  'Download the APK artifact below. Installs separately from the stable app. '
+                  f"Profile: {os.environ.get('PROFILE', 'release')}. "
+                  'Download the APK artifact below. Installs separately from the stable app. ''
                   'Existing worlds/accounts are not copied automatically.\n')
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
