@@ -5097,8 +5097,8 @@ impl Launcher {
                         SettingControl::Button(&renderer_str, Action::Renderer, true),
                     ),
                     (
-                        "Whole-frame resolution scale",
-                        "Scales the complete Android game image. World-only resolution remains a separate in-game setting.",
+                        "Client resolution scale",
+                        "3D framebuffer resolution percentage (also adjustable live in-game via Floating Menu)",
                         if self.catalog.editing == Some("render_scale") {
                             SettingControl::TextField {
                                 label: "SCALE %",
@@ -6432,12 +6432,12 @@ impl Launcher {
                 let rows: [(&str, &str, SettingControl<'_>); 9] = [
                     (
                         "PERFORMANCE PROFILES & GPU PIPELINE",
-                        "Lower world load and visual effects while keeping the selected graphics API",
+                        "Hardware-tuned presets for Mali-G52 / Adreno GPUs and high-refresh displays",
                         SettingControl::SectionHeader(active_mode_badge, Icon::Flask),
                     ),
                     (
                         "Super Performance Mode",
-                        "Lower render/simulation distance and visual effects; preserves OpenGL ES or Vulkan",
+                        "Aggressive chunk culling, fast clouds, minimal particles & Vulkan batching",
                         SettingControl::Toggle(c.super_perf_mode, Action::ToggleSuperPerf),
                     ),
                     (
@@ -6452,7 +6452,7 @@ impl Launcher {
                     ),
                     (
                         "LOW-LATENCY INPUT, STREAMING & SCHEDULER",
-                        "Direct touch dispatch, frame-aware chunk uploads & Android ADPF thermal hints",
+                        "Direct touch dispatch, 4 MiB chunk upload budget boost & Android ADPF thermal hints",
                         SettingControl::SectionHeader("Engine Tuning", Icon::Gear),
                     ),
                     (
@@ -6464,8 +6464,8 @@ impl Launcher {
                         ),
                     ),
                     (
-                        "Fast Chunk Mesh Upload",
-                        "Uses larger upload batches on healthy frames and backs off during slow or interactive frames",
+                        "Fast Chunk Mesh Upload Boost",
+                        "Increases per-frame GPU upload budget to 4 MiB to eliminate movement stutter",
                         SettingControl::Toggle(c.fast_chunk_upload, Action::ToggleFastChunkUpload),
                     ),
                     (
@@ -6749,6 +6749,12 @@ impl Launcher {
                 self.catalog.config.render_scale = scale;
                 let _ = self.catalog.config.save(&self.home);
                 crate::display::set_scale(scale);
+                self.modify_game_settings(|s| {
+                    s.horizon.resolution_scale = next_pct;
+                });
+                self.modify_touch_settings(|t| {
+                    t.resolution_scale_percent = next_pct;
+                });
             }
             Some(Action::RenderDistDelta(delta)) => {
                 self.modify_game_settings(|s| {
@@ -6837,15 +6843,18 @@ impl Launcher {
             }
             // Experimental settings mutations
             Some(Action::ToggleSuperPerf) => {
-                let enabled = !self.catalog.config.super_perf_mode;
-                self.catalog.config.set_super_performance(enabled);
+                self.catalog.config.super_perf_mode = !self.catalog.config.super_perf_mode;
+                if self.catalog.config.super_perf_mode {
+                    self.catalog.config.battery_perf_mode = false;
+                    self.catalog.config.renderer = crate::catalog::RendererMode::Vulkan;
+                }
                 horizon_client::ui_theme::motion::set_reduced_motion(
                     self.catalog.config.super_perf_mode || self.catalog.config.battery_perf_mode,
                 );
                 self.catalog.config.save(&self.home)?;
                 self.catalog.config.apply_experimental_to_game(&self.home);
                 self.catalog.status = if self.catalog.config.super_perf_mode {
-                    "Super Performance Mode enabled: reduced world load and adaptive chunk uploads; selected graphics API preserved."
+                    "Super Performance Mode enabled: fast chunk culling, minimal particles & Vulkan batching."
                 } else {
                     "Super Performance Mode disabled."
                 }
@@ -6916,7 +6925,7 @@ impl Launcher {
                 self.catalog.config.save(&self.home)?;
                 self.catalog.config.apply_experimental_to_game(&self.home);
                 self.catalog.status = if self.catalog.config.fast_chunk_upload {
-                    "Fast Chunk Mesh Upload active: larger batches when frame time allows, with adaptive backoff retained."
+                    "Fast Chunk Mesh Upload Boost active."
                 } else {
                     "Standard chunk mesh upload active."
                 }
@@ -8296,6 +8305,12 @@ impl Launcher {
                 self.catalog.config.render_scale = scale;
                 let _ = self.catalog.config.save(&self.home);
                 crate::display::set_scale(scale);
+                self.modify_game_settings(|s| {
+                    s.horizon.resolution_scale = next_pct;
+                });
+                self.modify_touch_settings(|ts| {
+                    ts.resolution_scale_percent = next_pct;
+                });
             }
             Action::RenderDistDelta(_) => {
                 let rd = (2.0 + t * 30.0).round() as i32;

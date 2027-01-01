@@ -211,8 +211,10 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             fov: 70.0,
-            render_distance: 12,
-            simulation_distance: 12,
+            // Android starts at a short view distance so the integrated GPU can spend
+            // its budget on the Fancy visual features rather than a large terrain radius.
+            render_distance: if cfg!(target_os = "android") { 4 } else { 12 },
+            simulation_distance: if cfg!(target_os = "android") { 5 } else { 12 },
             sensitivity: 0.5,
             master_volume: 1.0,
             volumes: [1.0; 11],
@@ -223,18 +225,20 @@ impl Default for Settings {
             // Vanilla's default, as for an options.txt without the key: a
             // capped frame rate leaves the cores idle when VSync is off.
             max_fps: 120,
-            vsync: true,
+            // Android can opt into an uncapped/120 FPS presentation path; the display
+            // and GPU still determine the actual visible and sustainable frame rate.
+            vsync: !cfg!(target_os = "android"),
             fullscreen: false,
             smooth_lighting: true,
             clouds: "true".into(),
-            cloud_range: 128,
+            cloud_range: if cfg!(target_os = "android") { 32 } else { 128 },
             particles: 0,
             entity_distance: 1.0,
             entity_shadows: true,
             biome_blend: 2,
             graphics_preset: "fancy".into(),
             mipmap_levels: 4,
-            weather_radius: 10,
+            weather_radius: if cfg!(target_os = "android") { 5 } else { 10 },
             chunk_fade: 0.75,
             vignette: true,
             autosave_indicator: true,

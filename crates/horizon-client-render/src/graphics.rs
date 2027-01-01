@@ -343,6 +343,12 @@ pub fn lod_distance_capped(distance: u32, info: &wgpu::AdapterInfo) -> u32 {
         distance
     }
 }
+fn mobile_chunk_workers(cores: usize) -> usize {
+    // An eight-core entry SoC still needs headroom for the render, integrated
+    // server, audio and Android runtime. Keep its world pool to two workers.
+    cores.saturating_sub(6).clamp(1, 4)
+}
+
 impl Graphics {
     /// `lod_distance` as far terrain uses it on this adapter.
     pub fn lod_distance_on(&self, info: &wgpu::AdapterInfo) -> u32 {
@@ -354,7 +360,7 @@ pub struct Graphics {
     pub preset: Preset,
     /// Distant surface terrain range, in chunks; 0 disables LODs.
     pub lod_distance: u32,
-    /// How finely far terrain is drawn; Full unless the player picks Reduced.
+    /// How finely far terrain is drawn; Android defaults to Reduced on low-end devices.
     pub far_detail: FarDetail,
     /// Skip sections hidden behind closed ones (vanilla's occlusion graph).
     pub cave_culling: bool,
@@ -424,10 +430,10 @@ impl Default for Graphics {
     fn default() -> Self {
         Self {
             preset: Preset::Custom,
-            lod_distance: 0,
-            far_detail: FarDetail::Full,
+            lod_distance: if cfg!(target_os = "android") { 16 } else { 0 },
+            far_detail: if cfg!(target_os = "android") { FarDetail::Reduced } else { FarDetail::Full },
             cave_culling: true,
-            entity_culling: false,
+            entity_culling: cfg!(target_os = "android"),
             chunk_updates: 0,
             upload_budget_kib: 0,
             texture_budget_mib: 0,
@@ -664,9 +670,10 @@ impl Graphics {
         // laptop while a world loaded: a teleport there took ~15% longer.
         let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
         let auto = if cfg!(target_os = "android") {
-            // Mobile big.LITTLE SoCs (e.g. 2x Cortex-A75 + 6x Cortex-A55 on Helio G85)
-            // need 4 cores free for android_main, integrated Server, Audio, and Vulkan driver.
-            cores.saturating_sub(2).clamp(1, 4)
+            // Keep more CPU headroom on low-power phones: LOD has its own
+            // tightly bounded workers, while the render, integrated server,
+            // audio and Android runtime also need time on the CPU.
+            mobile_chunk_workers(cores)
         } else {
             cores.saturating_sub(1).max(1)
         };
@@ -695,20 +702,34 @@ pub fn apply_preset(preset: Preset, s: &mut crate::settings::Settings) {
             Preset::Ultra => (24, 12, "true", 0, true, 3, 4, 1.5, true, 10),
             Preset::Custom => return,
         };
-    s.render_distance = rd;
-    s.simulation_distance = sim;
-    s.clouds = clouds.into();
-    s.particles = particles;
-    s.entity_shadows = shadows;
-    s.biome_blend = blend;
-    s.mipmap_levels = mipmaps;
-    s.entity_distance = entity;
-    s.cutout_leaves = leaves;
-    s.weather_radius = weather_r;
+    let mobile_performance = cfg!(target_os = "android") && preset == Preset::Performance;
+    s.render_distance = if mobile_performance { 2 } else { rd };
+    // Android's supported minimum is five simulation chunks; do not write an
+    // invalid value of four just to shave a little work from the integrated server.
+    s.simulation_distance = if mobile_performance { 5 } else { sim };
+    s.clouds = if mobile_performance { "fast" } else { clouds }.into();
+    s.particles = if mobile_performance { 1 } else { particles };
+    s.entity_shadows = if mobile_performance { false } else { shadows };
+    s.biome_blend = if mobile_performance { 0 } else { blend };
+    s.mipmap_levels = if mobile_performance { 2 } else { mipmaps };
+    s.entity_distance = if mobile_performance { 0.65 } else { entity };
+    s.cutout_leaves = if mobile_performance { true } else { leaves };
+    s.weather_radius = if mobile_performance { 3 } else { weather_r };
     s.graphics_preset = "custom".into();
     let g = &mut s.horizon;
     g.preset = preset;
     g.cave_culling = true;
+    if cfg!(target_os = "android") {
+        g.entity_culling = true;
+    }
+    if mobile_performance {
+        g.lod_distance = 16;
+        g.far_detail = FarDetail::Reduced;
+        g.resolution_scale = 75;
+        g.fxaa = false;
+        g.taa = false;
+        g.upscaling = Upscaling::Native;
+    }
     g.animated_textures = true;
     g.chunk_updates = 0;
     g.upload_budget_kib = 0;
@@ -846,9 +867,12 @@ mod tests {
     }
 
     #[test]
-    fn lod_distance_is_opt_in_and_bounded() {
-        assert_eq!(Graphics::default().lod_distance, 0);
-        for distance in [0, 64, 128, 256, 512, 1024, 65_536, crate::lod::MAX_CHUNKS] {
+    fn lod_distance_default_and_bounds_are_platform_appropriate() {
+        assert_eq!(
+            Graphics::default().lod_distance,
+            if cfg!(target_os = "android") { 16 } else { 0 }
+        );
+        for distance in [0, 16, 32, 64, 128, 256, 512, 1024, 65_536, crate::lod::MAX_CHUNKS] {
             let g = Graphics::parse(&format!("lodDistance:{distance}\n"));
             assert_eq!(g.lod_distance, distance);
             assert_eq!(Graphics::parse(&g.serialize()), g);
@@ -857,25 +881,51 @@ mod tests {
             Graphics::parse("lodDistance:99999999\n").lod_distance,
             crate::lod::MAX_CHUNKS
         );
-        assert_eq!(Graphics::parse("lodDistance:-1\n").lod_distance, 0);
-        assert_eq!(Graphics::parse("lodDistance:invalid\n").lod_distance, 0);
+        let default_distance = Graphics::default().lod_distance;
+        assert_eq!(Graphics::parse("lodDistance:-1\n").lod_distance, default_distance);
+        assert_eq!(Graphics::parse("lodDistance:invalid\n").lod_distance, default_distance);
     }
 
     #[test]
     fn far_detail_is_full_unless_reduced_is_picked() {
-        assert_eq!(Graphics::default().far_detail, FarDetail::Full);
+        let default_detail = Graphics::default().far_detail;
+        assert_eq!(
+            default_detail,
+            if cfg!(target_os = "android") { FarDetail::Reduced } else { FarDetail::Full }
+        );
         assert_eq!(
             Graphics::parse("farDetail:reduced\n").far_detail,
             FarDetail::Reduced
         );
-        for text in ["farDetail:full\n", "farDetail:other\n", ""] {
-            assert_eq!(Graphics::parse(text).far_detail, FarDetail::Full);
-        }
-        // No preset changes it.
+        assert_eq!(Graphics::parse("farDetail:full\n").far_detail, FarDetail::Full);
+        assert_eq!(Graphics::parse("farDetail:other\n").far_detail, FarDetail::Full);
+        assert_eq!(Graphics::parse("").far_detail, default_detail);
+        // Performance settings are preset-aware only on Android; all other
+        // profiles preserve the platform's starting far-detail choice.
         for preset in Preset::ALL {
             let mut s = crate::settings::Settings::default();
             apply_preset(preset, &mut s);
-            assert_eq!(s.horizon.far_detail, FarDetail::Full, "{preset:?}");
+            assert_eq!(s.horizon.far_detail, default_detail, "{preset:?}");
+        }
+    }
+
+    #[test]
+    fn android_performance_preset_uses_minimum_simulation_and_reduced_far_lod() {
+        let mut s = crate::settings::Settings::default();
+        apply_preset(Preset::Performance, &mut s);
+        if cfg!(target_os = "android") {
+            assert_eq!(s.render_distance, 2);
+            assert_eq!(s.simulation_distance, 5);
+            assert_eq!(s.horizon.lod_distance, 16);
+            assert_eq!(s.horizon.far_detail, FarDetail::Reduced);
+            assert!(s.horizon.entity_culling);
+            assert_eq!(s.horizon.resolution_scale, 75);
+            assert_eq!(s.particles, 1);
+            assert_eq!(s.clouds, "fast");
+            assert!(!s.entity_shadows);
+        } else {
+            assert_eq!(s.render_distance, 8);
+            assert_eq!(s.simulation_distance, 6);
         }
     }
 
@@ -901,13 +951,20 @@ mod tests {
         let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
         assert_eq!(
             g.worker_threads(),
-            cores
-                .saturating_sub(if cfg!(target_os = "android") { 2 } else { 1 })
-                .max(1)
+            if cfg!(target_os = "android") {
+                mobile_chunk_workers(cores)
+            } else {
+                cores.saturating_sub(1).max(1)
+            }
         );
         // A manual count is the player's own choice, kept as asked.
         let manual = Graphics { workers: 3, ..g };
         assert_eq!(manual.worker_threads(), 3);
+    }
+
+    #[test]
+    fn mobile_chunk_workers_keep_cpu_headroom_on_low_end_soc() {
+        assert_eq!([2, 4, 6, 8, 12, 16].map(mobile_chunk_workers), [1, 1, 1, 2, 4, 4]);
     }
 
     #[test]

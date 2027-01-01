@@ -567,7 +567,7 @@ class LauncherOverhaulTests(unittest.TestCase):
         # 3. Mali-G52 MC2 32 MiB 64-bit arena pages, spare page recycling & big.LITTLE worker cap
         self.assertIn("spare: Vec<(wgpu::Buffer, u64, bool)>,", arena)
         self.assertIn("pub fn prewarm(&mut self, device: &wgpu::Device)", arena)
-        self.assertIn("cores.saturating_sub(2).clamp(1, 4)", graphics)
+        self.assertIn("mobile_chunk_workers(cores)", graphics)
 
         # 4. Material Design 3 Expressive overhaul of Settings > Controls & Property Inspector
         self.assertIn("SettingControl::SectionHeader(", launcher_pages)
@@ -988,7 +988,7 @@ class LauncherOverhaulTests(unittest.TestCase):
 
         # 4. LOD chunks down to 32
         gui_src = _read_repo_file("crates/horizon-client-render/src/graphics_ui.rs")
-        self.assertIn("0,\n    32,\n    64,", gui_src)
+        self.assertIn("16,\n    32,\n    64,", gui_src)
 
         # 5. ModList::parse supports mod.id:true and bare id
         modlist_src = _read_repo_file("crates/horizon-client-render/src/mod_list.rs")

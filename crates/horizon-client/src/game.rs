@@ -16048,7 +16048,9 @@ impl Game<'_> {
                 for chunk in &unloaded {
                     lod.observe(chunk.clone(), self.res.facts());
                 }
-                while lod.observing() < horizon_client::lod::OBSERVE_AHEAD
+                let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+                let observe_ahead = horizon_client::lod::observe_ahead_for_cores(cores);
+                while lod.observing() < observe_ahead
                     && let Some(&key) = self.lod_observe.iter().next()
                 {
                     self.lod_observe.remove(&key);
@@ -16196,8 +16198,12 @@ impl Game<'_> {
                 renderer.queue_lods(meshes, lod.removed(), lod.take_cutout());
                 // A finished job can hold hundreds of tiles: spread them
                 // over frames rather than stall one.
+                let lod_upload_budget = horizon_client::gfx::upload_budget::lod_upload_budget(
+                    Duration::from_secs_f32((self.frame_ticks / 20.0).max(0.0)),
+                    mobile_uploads,
+                );
                 horizon_client::spans::time("lod_upload", || {
-                    renderer.upload_lods(std::time::Duration::from_millis(2))
+                    renderer.upload_lods(lod_upload_budget)
                 });
             }
         }

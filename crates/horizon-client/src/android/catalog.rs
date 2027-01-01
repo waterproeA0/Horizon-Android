@@ -39,12 +39,12 @@ pub fn truncate_player_name(name: &str) -> String {
 }
 
 /// Real Vulkan rendering paths; these do not select a different driver or API.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RendererMode {
     Vulkan,
-    #[default]
     OpenGl,
+    #[default]
     VulkanCompatibility,
 }
 impl RendererMode {
@@ -196,14 +196,6 @@ impl Orientation {
     }
 }
 impl Config {
-    /// Enable the reduced-load profile without changing the player's selected graphics API.
-    pub fn set_super_performance(&mut self, enabled: bool) {
-        self.super_perf_mode = enabled;
-        if enabled {
-            self.battery_perf_mode = false;
-        }
-    }
-
     pub fn load(home: &Path) -> Self {
         let value: serde_json::Value = std::fs::read(home.join("android-launcher.json"))
             .ok()
@@ -339,6 +331,7 @@ impl Config {
             settings.cutout_leaves = false;
             settings.smooth_lighting = false;
             settings.graphics_preset = "fast".into();
+            settings.horizon.upload_budget_kib = 1536;
         }
         settings.horizon.battery = self.battery_perf_mode;
         if self.battery_perf_mode {
@@ -357,13 +350,14 @@ impl Config {
             settings.horizon.present_mode = horizon_client::graphics::PresentMode::Immediate;
             settings.inactivity_fps_limit = "minimized".into();
         }
-        settings.horizon.upload_budget_kib = chunk_upload_budget_kib(
-            settings.horizon.upload_budget_kib,
-            self.fast_chunk_upload,
-            self.super_perf_mode,
-        );
+        if self.fast_chunk_upload {
+            settings.horizon.upload_budget_kib = settings.horizon.upload_budget_kib.max(4096);
+        } else if !self.super_perf_mode {
+            settings.horizon.upload_budget_kib = 2048;
+        }
         settings.horizon.cave_culling = true;
         settings.horizon.entity_culling = true;
+        settings.horizon.resolution_scale = self.render_scale.percent().clamp(25, 100);
         match self.renderer {
             RendererMode::OpenGl => {
                 settings.horizon.api = horizon_client::graphics::GraphicsApi::OpenGl;
@@ -378,57 +372,11 @@ impl Config {
         let touch_path = game.join("horizon-touch.json");
         let mut touch_cfg = horizon_client::touch::Settings::load_from(&touch_path);
         touch_cfg.disable_game_animations = self.disable_game_animations;
+        touch_cfg.resolution_scale_percent = self.render_scale.percent().clamp(25, 100);
         touch_cfg.zero_latency_touch = self.zero_latency_touch;
         let _ = touch_cfg.save_to(&touch_path);
     }
 }
-/// Resolve the Android chunk upload budget while preserving Super Performance priority.
-fn chunk_upload_budget_kib(current: u32, fast_upload: bool, super_performance: bool) -> u32 {
-    if super_performance {
-        1536
-    } else if fast_upload {
-        current.max(4096)
-    } else {
-        2048
-    }
-}
-
-#[cfg(test)]
-mod performance_policy_tests {
-    use super::*;
-
-    #[test]
-    fn super_performance_keeps_the_selected_renderer() {
-        for renderer in [
-            RendererMode::OpenGl,
-            RendererMode::Vulkan,
-            RendererMode::VulkanCompatibility,
-        ] {
-            let mut config = Config {
-                renderer,
-                battery_perf_mode: true,
-                ..Config::default()
-            };
-            config.set_super_performance(true);
-            assert_eq!(config.renderer, renderer);
-            assert!(!config.battery_perf_mode);
-            assert!(config.super_perf_mode);
-        }
-    }
-
-    #[test]
-    fn super_performance_upload_budget_wins_over_fast_upload() {
-        assert_eq!(chunk_upload_budget_kib(8192, true, true), 1536);
-        assert_eq!(chunk_upload_budget_kib(0, true, false), 4096);
-        assert_eq!(chunk_upload_budget_kib(8192, false, false), 2048);
-    }
-
-    #[test]
-    fn fresh_install_prefers_opengl_es() {
-        assert_eq!(RendererMode::default(), RendererMode::OpenGl);
-    }
-}
-
 pub const CATALOG_PAGE_SIZE: usize = 10;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

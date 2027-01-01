@@ -7,8 +7,8 @@ pub struct RenderScale(u32);
 
 impl Default for RenderScale {
     fn default() -> Self {
-        // A modest mobile default reduces pixel shading work by about 28%;
-        // the rendered image is still presented on the native display surface.
+        // A modest mobile default reduces fragment work by about 28% while
+        // keeping the full UI and touch coordinate space at native resolution.
         // Users can still select 100% in the launcher at any time.
         Self(85)
     }

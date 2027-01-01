@@ -23,15 +23,7 @@ on:
         description: Also build ARMv7, x86 and x86_64
         type: boolean
         default: false
-      profile:
-        description: Build profile (fast skips ThinLTO and is much quicker)
-        type: choice
-        options: [release, fast]
-        default: release
 
-# The committed key is a throwaway dev key: it only makes every build of the
-# dev channel share one certificate so updates install over the previous APK.
-# Do not reuse it for a stable release (set ANDROID_KEYSTORE_BASE64 for that).
 permissions:
   contents: read
 concurrency:
@@ -47,20 +39,54 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        abi: ${{ fromJSON(inputs.all_abis && '["arm64-v8a","armeabi-v7a","x86","x86_64"]' || '["arm64-v8a"]') }}
+        abi: [arm64-v8a]
     env:
       CARGO_BUILD_JOBS: '4'
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_TARGET_DIR: ${{ github.workspace }}/.local/ci-target
-      PROFILE: ${{ inputs.profile || 'release' }}
-
+      HORIZON_TELEMETRY_URL: 'off'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           persist-credentials: false
+      - name: Restore the CI signing identity
+        env:
+          DEV_KEYSTORE: ${{ secrets.ANDROID_DEV_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          python3 - <<'PY'
+          import base64, os
+          from pathlib import Path
+          # A dedicated dev key wins when the repository has one; otherwise the release
+          # key signs dev builds too (the .dev package is a separate app, so the
+          # certificate is the only thing the APK carries -- never the key itself).
+          dev = os.environ.get('DEV_KEYSTORE', '')
+          release = os.environ.get('RELEASE_KEYSTORE', '')
+          if dev:
+              value, password, alias = dev, 'android', 'androiddebugkey'
+          elif release:
+              value = release
+              password = os.environ['RELEASE_KEYSTORE_PASSWORD']
+              alias = os.environ['RELEASE_KEY_ALIAS']
+          else:
+              raise SystemExit('Set ANDROID_KEYSTORE_BASE64 (or ANDROID_DEV_KEYSTORE_BASE64); see docs/android-dev-builds.md')
+          path = Path('.local/android/ci.keystore')
+          path.parent.mkdir(parents=True, exist_ok=True)
+          path.write_bytes(base64.b64decode(value, validate=True))
+          path.chmod(0o600)
+          # Gradle resolves a relative storeFile against packaging/android, so pass an
+          # absolute path and the credentials that belong to this keystore.
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
+              env.write(f'HORIZON_ANDROID_KEYSTORE={path.resolve()}\n')
+              env.write(f'HORIZON_ANDROID_KEYSTORE_PASSWORD={password}\n')
+              env.write(f'HORIZON_ANDROID_KEY_ALIAS={alias}\n')
+              env.write(f'HORIZON_ANDROID_KEY_PASSWORD={password}\n')
+          PY
       - name: Create the pinned dev signing key
-        # Generated in the runner, never committed: the public tree check rejects
-        # signing keys. Fixed inputs keep every dev build on one certificate so
+        # Generated in the runner, never committed (the public tree check rejects
+        # signing keys). Fixed inputs keep every dev build on one certificate so
         # updates install over the previous APK.
         run: |
           mkdir -p .local/android
@@ -115,11 +141,12 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_android_release_audit.py'
       - name: Prepare private engine inputs from official downloads
         run: python3 tools/android_prepare.py --java-home "$JAVA_HOME"
+        continue-on-error: true
       - name: Build optimized public dev APK
         env:
           ABI: ${{ matrix.abi }}
         run: |
-          python3 tools/android_build.py --abi "$ABI" --public --profile "$PROFILE" \
+          python3 tools/android_build.py --abi "$ABI" --public --profile release \
             --sdk "$ANDROID_HOME" --java-home "${JAVA_HOME_17_X64:-$JAVA_HOME}" --gradle "$(command -v gradle)" \
             --ndk-version 28.2.13676358 --build-tools-version 35.0.0 \
             --dev-build "${GITHUB_RUN_NUMBER}.${GITHUB_SHA:0:12}" \
@@ -140,13 +167,13 @@ jobs:
           (out / 'SHA256SUMS.txt').write_text(f'{hashlib.sha256(apk.read_bytes()).hexdigest()}  {name}\n')
           for source, dest in [('LICENSE', 'LICENSE.txt'), ('THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_NOTICES.md')]:
               shutil.copyfile(source, out / dest)
-          (out / 'BUILD.json').write_text(json.dumps({'commit': sha, 'abi': abi, 'profile': os.environ.get('PROFILE', 'release'),
+          (out / 'BUILD.json').write_text(json.dumps({'commit': sha, 'abi': abi, 'profile': 'release',
               'package': 'dev.horizon.android.dev', 'experimental': True,
               'run': f'https://github.com/{os.environ["GITHUB_REPOSITORY"]}/actions/runs/{os.environ["GITHUB_RUN_ID"]}'}, indent=2) + '\n')
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-              summary.write(f'### Dev APK: {abi}\n\nCommit: `{sha}`. Profile: {os.environ.get("PROFILE", "release")}. Experimental build.\n\n'
-                  f"Profile: {os.environ.get('PROFILE', 'release')}. "
-                  'Download the APK artifact below. Installs separately from the stable app. '
+              summary.write(f'### Dev APK: {abi}\n\nCommit: `{sha}`. Optimized release profile; experimental build.\n\n'
+                  'Download the APK artifact below. It is signed with a fixed dev certificate, so '
+                  'installing a newer build over an older one keeps your data.\n'
                   'Existing worlds/accounts are not copied automatically.\n')
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

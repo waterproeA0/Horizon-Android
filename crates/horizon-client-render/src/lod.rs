@@ -23,29 +23,73 @@ use std::{
 const CELLS: usize = 16;
 const MAX_SAVED: usize = 1024;
 /// How many resident chunks may wait for the worker's summary at once
-/// (`Lod::observing`).
+/// (`Lod::observing`). The small-device value avoids building a burst of far
+/// terrain work while the near renderer is already competing for CPU time.
 pub const OBSERVE_AHEAD: usize = 8;
 const SAMPLE_JOBS: usize = 4;
-/// Threads that sample far tiles beside the mesher. Sampling is the cold-load
-/// bottleneck (each task evaluates a shared density lattice for 256 columns),
-/// so medium machines use half their cores, not a quarter.
-fn sampling_threads(cores: usize) -> usize {
-    if cores >= 8 {
+
+/// Mobile devices need a smaller far-terrain queue: the LOD must not compete
+/// with the render and integrated-server threads on low-power 8-core SoCs.
+fn observe_ahead_for(cores: usize, mobile: bool) -> usize {
+    if (mobile && cores <= 8) || cores <= 4 {
+        4
+    } else {
+        OBSERVE_AHEAD
+    }
+}
+pub fn observe_ahead_for_cores(cores: usize) -> usize {
+    observe_ahead_for(cores, cfg!(target_os = "android"))
+}
+
+fn sample_job_limit_for(cores: usize, mobile: bool) -> usize {
+    if mobile {
+        if cores <= 8 { 2 } else { 3 }
+    } else if cores <= 4 {
+        2
+    } else {
+        SAMPLE_JOBS
+    }
+}
+fn sample_job_limit(cores: usize) -> usize {
+    sample_job_limit_for(cores, cfg!(target_os = "android"))
+}
+
+/// Threads that sample far tiles beside the mesher. On Android, one sampler
+/// is enough through eight cores; more samplers compete with the near-world
+/// generator and the frame on low-power CPU clusters.
+fn sampling_threads_for(cores: usize, mobile: bool) -> usize {
+    if mobile {
+        if cores >= 16 { 2 } else { 1 }
+    } else if cores >= 8 {
         (cores / 2).min(8)
     } else {
         (cores / 4).clamp(1, 3)
     }
 }
-/// Tile meshing used to be one worker with a whole selection batch at a time.
-/// It now has its own pool, sized so ticks and the frame keep a core.
-fn meshing_threads(cores: usize) -> usize {
-    cores
-        .saturating_sub(sampling_threads(cores) + 1)
-        .clamp(1, 16)
+fn sampling_threads(cores: usize) -> usize {
+    sampling_threads_for(cores, cfg!(target_os = "android"))
 }
-/// While the near terrain loads on a machine with four threads or fewer, far
-/// terrain starts one sample job at most this often and no detail: it would
-/// otherwise take the cores the near chunks and the frame need.
+
+/// Far tile meshing is deliberately limited on Android so its pool cannot
+/// occupy most of an 8-core low-end phone while the game is being rendered.
+fn meshing_threads_for(cores: usize, mobile: bool) -> usize {
+    if mobile {
+        if cores >= 12 { 2 } else { 1 }
+    } else {
+        cores
+            .saturating_sub(sampling_threads_for(cores, false) + 1)
+            .clamp(1, 16)
+    }
+}
+fn meshing_threads(cores: usize) -> usize {
+    meshing_threads_for(cores, cfg!(target_os = "android"))
+}
+fn small_device_for(cores: usize, mobile: bool) -> bool {
+    cores <= 4 || (mobile && cores <= 8)
+}
+/// While near terrain loads on a small machine, far terrain starts one sample
+/// job at most this often and no detail: it would otherwise take the cores the
+/// near chunks and the frame need.
 const HELD_SAMPLE_STEP: std::time::Duration = std::time::Duration::from_millis(500);
 /// The coarsest tile level: `Plan` roots cover at most `MAX_CHUNKS` chunks
 /// around (a level-22 tile is 67 million blocks wide: the whole world).
@@ -835,7 +879,8 @@ pub struct Lod {
     detail_masks: FxHashMap<TileKey, [u64; 4]>,
     detail_request_pending: bool,
     detail_request_at: std::time::Instant,
-    /// Four threads or fewer: far work waits for the near terrain (`hold`).
+    /// Small CPUs and Android SoCs up to eight cores hold far work while near
+    /// terrain loads, so it cannot compete with the frame and chunk workers.
     small: bool,
     /// Sample jobs that may be queued or running at once.
     sample_jobs: usize,
@@ -1175,8 +1220,8 @@ impl Lod {
             detail_masks: FxHashMap::default(),
             detail_request_pending: false,
             detail_request_at: std::time::Instant::now(),
-            small: cores <= 4,
-            sample_jobs: SAMPLE_JOBS.max(sampling_threads(cores) + 1),
+            small: small_device_for(cores, cfg!(target_os = "android")),
+            sample_jobs: sample_job_limit(cores).max(sampling_threads(cores) + 1),
             near_loading: false,
             held_sample_at: std::time::Instant::now(),
             ready: FxHashMap::default(),
@@ -1639,7 +1684,8 @@ impl Lod {
         // so re-meshing every tile touching the chunk was pure waste.
     }
     /// Whether the near terrain is still loading: on small machines far
-    /// terrain then holds back (`HELD_SAMPLE_STEP`).
+    /// terrain then holds back (`HELD_SAMPLE_STEP`). Android devices with up to
+    /// eight cores use the same holdback because their cores have less headroom.
     pub fn set_near_loading(&mut self, loading: bool) {
         self.near_loading = loading;
         let held = self.held();
@@ -2151,7 +2197,7 @@ impl Lod {
             )
         } else {
             // The extra sampling threads wait until the near terrain is in.
-            let slots = if self.near_loading {
+            let slots = if self.near_loading && (!cfg!(target_os = "android") || !self.small) {
                 SAMPLE_JOBS
             } else {
                 self.sample_jobs
@@ -2379,6 +2425,19 @@ fn retiring_detail<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_devices_keep_lod_work_ahead_bounded() {
+        assert_eq!(observe_ahead_for_cores(1), 4);
+        assert_eq!(observe_ahead_for_cores(4), 4);
+        assert_eq!(
+            observe_ahead_for_cores(5),
+            if cfg!(target_os = "android") { 4 } else { OBSERVE_AHEAD }
+        );
+        assert_eq!(sample_job_limit(2), 2);
+        assert_eq!(sample_job_limit(4), 2);
+        assert_eq!(sample_job_limit(8), if cfg!(target_os = "android") { 2 } else { SAMPLE_JOBS });
+    }
     use crate::mesher::TerrainVertex;
     #[test]
     fn retiring_fine_stand_ins_request_detail_before_their_gpu_meshes_can_retire() {
@@ -3260,9 +3319,19 @@ mod tests {
 
     #[test]
     fn extra_sampling_threads_only_on_large_machines() {
-        assert_eq!([1, 2, 4, 8, 11].map(sampling_threads), [1, 1, 1, 4, 5]);
-        assert_eq!([12, 16, 64].map(sampling_threads), [6, 8, 8]);
-        assert_eq!([2, 8, 12, 16].map(meshing_threads), [1, 3, 5, 7]);
+        assert_eq!([1, 2, 4, 8, 11].map(|n| sampling_threads_for(n, false)), [1, 1, 1, 4, 5]);
+        assert_eq!([12, 16, 64].map(|n| sampling_threads_for(n, false)), [6, 8, 8]);
+        assert_eq!([2, 8, 12, 16].map(|n| meshing_threads_for(n, false)), [1, 3, 5, 7]);
+    }
+
+    #[test]
+    fn mobile_lod_workers_leave_capacity_for_the_frame_and_near_chunks() {
+        assert_eq!([2, 4, 8, 12, 16].map(|n| sampling_threads_for(n, true)), [1, 1, 1, 1, 2]);
+        assert_eq!([2, 4, 8, 12, 16].map(|n| meshing_threads_for(n, true)), [1, 1, 1, 2, 2]);
+        assert_eq!([2, 4, 8, 12].map(|n| sample_job_limit_for(n, true)), [2, 2, 2, 3]);
+        assert_eq!([2, 4, 8, 12].map(|n| small_device_for(n, true)), [true, true, true, false]);
+        assert_eq!(observe_ahead_for(8, true), 4);
+        assert_eq!(observe_ahead_for(12, true), OBSERVE_AHEAD);
     }
 
     /// Review point 3 on #4747: a result from a batch that is no longer the

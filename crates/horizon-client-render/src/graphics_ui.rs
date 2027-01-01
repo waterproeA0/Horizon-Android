@@ -364,10 +364,11 @@ pub fn rows(level: Level) -> Vec<Row> {
 }
 
 const UPLOAD_STEPS: [u32; 8] = [0, 256, 512, 1024, 2048, 4096, 8192, 16384];
-/// What the LOD Distance slider stops at, in chunks: off, then each doubling
-/// up to the whole world.
-const LOD_STEPS: [u32; 19] = [
+/// What the LOD Distance slider stops at, in chunks: off, 16, 32, then each
+/// doubling up to the whole world.
+const LOD_STEPS: [u32; 20] = [
     0,
+    16,
     32,
     64,
     128,
@@ -495,6 +496,7 @@ impl H {
     }
     pub fn slider_steps(self) -> Option<u32> {
         match self {
+            H::LodDistance => Some((LOD_STEPS.len() - 1) as u32),
             H::ChunkUpdates => Some(64),
             H::UploadBudget => Some((UPLOAD_STEPS.len() - 1) as u32),
             H::Workers => Some(max_workers()),
@@ -1716,8 +1718,16 @@ mod tests {
         let mut s = Settings::default();
         let item = Item::Horizon(H::LodDistance);
         let near = s.render_distance;
-        assert_eq!(item.label(&s).plain(), "LOD Distance: Off");
-        assert_eq!(item.slider(&s), Some(0.0));
+        let default_lod = s.horizon.lod_distance;
+        if default_lod == 0 {
+            assert_eq!(item.label(&s).plain(), "LOD Distance: Off");
+            assert_eq!(item.slider(&s), Some(0.0));
+        } else {
+            assert_eq!(item.label(&s).plain(), format!("LOD Distance: {default_lod} chunks"));
+            let expected = LOD_STEPS.iter().position(|&d| d >= default_lod).unwrap() as f32
+                / (LOD_STEPS.len() - 1) as f32;
+            assert_eq!(item.slider(&s), Some(expected));
+        }
         for level in [Level::Simple, Level::Advanced] {
             let items: Vec<_> = rows(level)
                 .into_iter()
@@ -1749,12 +1759,16 @@ mod tests {
             item.label(&s).plain(),
             format!("LOD Distance: {} chunks", crate::lod::MAX_CHUNKS)
         );
-        item.set_slider(&mut s, 5.0 / 17.0);
+        let at_1024 = LOD_STEPS.iter().position(|&d| d == 1024).unwrap() as f32
+            / (LOD_STEPS.len() - 1) as f32;
+        item.set_slider(&mut s, at_1024);
         assert_eq!(s.horizon.lod_distance, 1024);
         assert_eq!(item.label(&s).plain(), "LOD Distance: 1024 chunks");
         // A distance between stops (from the file) sits on the next one.
         s.horizon.lod_distance = 3000;
-        assert_eq!(item.slider(&s), Some(7.0 / 17.0));
+        let at_4096 = LOD_STEPS.iter().position(|&d| d == 4096).unwrap() as f32
+            / (LOD_STEPS.len() - 1) as f32;
+        assert_eq!(item.slider(&s), Some(at_4096));
         assert_eq!(
             Item::Vanilla(Opt::RenderDistance).label(&s).plain(),
             format!("Full Detail Distance: {near} chunks")
@@ -1766,8 +1780,8 @@ mod tests {
         let mut s = Settings::default();
         Item::Horizon(H::Preset).cycle(&mut s, false, [854, 480]);
         assert_eq!(s.horizon.preset, Preset::Performance);
-        assert_eq!(s.render_distance, 8);
-        assert_eq!(s.clouds, "false");
+        assert_eq!(s.render_distance, if cfg!(target_os = "android") { 2 } else { 8 });
+        assert_eq!(s.clouds, if cfg!(target_os = "android") { "fast" } else { "false" });
         // Any quality change leaves the preset.
         Item::Vanilla(Opt::Clouds).cycle(&mut s, false, [854, 480]);
         assert_eq!(s.horizon.preset, Preset::Custom);
@@ -1834,16 +1848,22 @@ mod tests {
     }
 
     #[test]
-    fn entity_culling_is_opt_in_and_toggles_from_advanced_graphics() {
+    fn entity_culling_defaults_on_for_android_and_toggles_from_advanced_graphics() {
         let mut s = Settings::default();
         let item = Item::Horizon(H::EntityCulling);
-        assert_eq!(item.switch(&s), Some(false));
-        assert_eq!(item.label(&s).plain(), "Entity Culling: Off");
+        assert_eq!(item.switch(&s), Some(cfg!(target_os = "android")));
+        assert_eq!(
+            item.label(&s).plain(),
+            if cfg!(target_os = "android") { "Entity Culling: On" } else { "Entity Culling: Off" }
+        );
         for enabled in [false, true] {
             s.horizon.entity_culling = enabled;
             for preset in Preset::ALL {
                 crate::graphics::apply_preset(preset, &mut s);
-                assert_eq!(s.horizon.entity_culling, enabled);
+                assert_eq!(
+                    s.horizon.entity_culling,
+                    if cfg!(target_os = "android") { true } else { enabled },
+                );
             }
         }
 
@@ -1981,6 +2001,7 @@ mod tests {
     #[test]
     fn graphics_step_slider_matches_set_slider_for_all_options() {
         let options = [
+            H::LodDistance,
             H::ChunkUpdates,
             H::UploadBudget,
             H::Workers,

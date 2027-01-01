@@ -1393,9 +1393,18 @@ pub fn apply_preset(s: &mut Settings) {
         }
         "fancy" | "fabulous" => {
             s.biome_blend = 2;
-            s.render_distance = if fabulous { 32 } else { 16 };
+            // Keep Fancy quality on Android, but cap the initial terrain radius.
+            // This preserves smooth lighting, clouds, particles, shadows and mipmaps
+            // while avoiding the 16/32-chunk cost of the desktop presets.
+            s.render_distance = if cfg!(target_os = "android") {
+                4
+            } else if fabulous {
+                32
+            } else {
+                16
+            };
             s.prioritize_chunk_updates = 1;
-            s.simulation_distance = 12;
+            s.simulation_distance = if cfg!(target_os = "android") { 5 } else { 12 };
             s.smooth_lighting = true;
             s.clouds = "true".into();
             s.particles = 0;
@@ -1403,10 +1412,16 @@ pub fn apply_preset(s: &mut Settings) {
             s.entity_shadows = true;
             s.entity_distance = if fabulous { 1.25 } else { 1.0 };
             s.menu_blur = 5;
-            s.cloud_range = if fabulous { 128 } else { 64 };
+            s.cloud_range = if cfg!(target_os = "android") {
+                32
+            } else if fabulous {
+                128
+            } else {
+                64
+            };
             s.cutout_leaves = true;
             s.improved_transparency = fabulous;
-            s.weather_radius = 10;
+            s.weather_radius = if cfg!(target_os = "android") { 5 } else { 10 };
             // Fabulous takes anisotropic filtering (RGSS on a device with known issues, which
             // wgpu does not report).
             set_filtering(
@@ -6517,11 +6532,20 @@ mod tests {
             ));
         }
         ui.release();
-        for expected in [
-            ("fast", 8, 6, 32),
-            ("fancy", 16, 12, 64),
-            ("fabulous", 32, 12, 128),
-        ] {
+        let expected_presets = if cfg!(target_os = "android") {
+            [
+                ("fast", 8, 6, 32),
+                ("fancy", 4, 5, 32),
+                ("fabulous", 4, 5, 32),
+            ]
+        } else {
+            [
+                ("fast", 8, 6, 32),
+                ("fancy", 16, 12, 64),
+                ("fabulous", 32, 12, 128),
+            ]
+        };
+        for expected in expected_presets {
             assert!(
                 seen.iter()
                     .any(|(p, r, d, c)| (p.as_str(), *r, *d, *c) == expected),

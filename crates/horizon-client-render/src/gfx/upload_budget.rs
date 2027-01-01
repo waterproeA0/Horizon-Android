@@ -2,6 +2,20 @@
 //! simulation rate or mesh quality. One oversized section may always advance.
 use std::time::Duration;
 
+/// Keep far-LOD GPU uploads out of the way when an Android frame is already
+/// close to its budget. One tile can still advance so the queue never starves.
+pub fn lod_upload_budget(frame_dt: Duration, mobile: bool) -> Duration {
+    if !mobile {
+        Duration::from_millis(2)
+    } else if frame_dt > Duration::from_millis(16) {
+        Duration::from_micros(250)
+    } else if frame_dt > Duration::from_millis(11) {
+        Duration::from_micros(500)
+    } else {
+        Duration::from_millis(1)
+    }
+}
+
 pub struct UploadBudget {
     count_limit: usize,
     byte_limit: u64,
@@ -30,41 +44,28 @@ impl UploadBudget {
         frame_dt: Duration,
         interactive: bool,
     ) -> Self {
-        Self::with_frame_state_for_path(
-            count_limit,
-            byte_limit,
-            mobile,
-            wait,
-            frame_dt,
-            interactive,
-            crate::android_runtime::gpu_batching(),
-        )
-    }
-
-    // Keep the renderer path explicit so policy tests do not mutate process-wide GPU state.
-    fn with_frame_state_for_path(
-        count_limit: usize,
-        byte_limit: u64,
-        mobile: bool,
-        wait: Duration,
-        frame_dt: Duration,
-        interactive: bool,
-        gpu_batching: bool,
-    ) -> Self {
         let mut budget = Self::with_wait(count_limit, byte_limit, mobile, wait);
         if mobile {
-            let max_upload = if gpu_batching { 4 << 20 } else { 2 << 20 };
-            let max_time = if gpu_batching {
+            let max_upload = if crate::android_runtime::gpu_batching() {
+                4 << 20
+            } else {
+                2 << 20
+            };
+            let max_time = if crate::android_runtime::gpu_batching() {
                 Duration::from_millis(3)
             } else {
                 Duration::from_millis(2)
             };
-            // Large configured budgets may raise the healthy-frame ceiling, but they
-            // never disable the slow-frame or active-interaction safeguards.
-            if frame_dt > Duration::from_millis(22) {
+            // `new()` expands the default zero setting to 8 MiB. That is an
+            // internal ceiling, not a user-requested boost; only an explicit
+            // 4 MiB+ setting should bypass the slow-frame reduction.
+            let boost = byte_limit >= (4 << 20);
+            if frame_dt > Duration::from_millis(16) && !boost {
+                // Below roughly 60 FPS, prioritize the next frame over far-mesh uploads.
                 budget.byte_limit = budget.byte_limit.min(1 << 20);
                 budget.time_limit = Some(Duration::from_millis(1));
-            } else if frame_dt > Duration::from_millis(18) || interactive {
+            } else if (frame_dt > Duration::from_millis(10) || interactive) && !boost {
+                // Reserve headroom before the 90-FPS frame-time budget is crossed.
                 budget.byte_limit = budget.byte_limit.min(max_upload / 2);
                 budget.time_limit =
                     Some(max_time.clamp(Duration::from_millis(1), Duration::from_millis(2)));
@@ -104,6 +105,26 @@ impl UploadBudget {
 mod tests {
     use super::*;
     #[test]
+    fn far_lod_upload_budget_yields_to_mobile_frames() {
+        assert_eq!(
+            lod_upload_budget(Duration::from_millis(20), false),
+            Duration::from_millis(2)
+        );
+        assert_eq!(
+            lod_upload_budget(Duration::from_millis(8), true),
+            Duration::from_millis(1)
+        );
+        assert_eq!(
+            lod_upload_budget(Duration::from_millis(12), true),
+            Duration::from_micros(500)
+        );
+        assert_eq!(
+            lod_upload_budget(Duration::from_millis(17), true),
+            Duration::from_micros(250)
+        );
+    }
+
+    #[test]
     fn mobile_stops_a_backlog_without_starving_large_sections() {
         let mut budget = UploadBudget::new(0, 0, true);
         assert!(budget.allows(20 << 20, Duration::from_secs(1)));
@@ -127,40 +148,78 @@ mod tests {
         assert!(!budget.allows(32, Duration::from_millis(8)));
     }
     #[test]
-    fn large_fast_upload_budget_never_skips_slow_frame_protection() {
-        for gpu_batching in [false, true] {
-            let mut budget = UploadBudget::with_frame_state_for_path(
-                0,
-                4 << 20,
-                true,
-                Duration::from_millis(20),
-                Duration::from_millis(24),
-                false,
-                gpu_batching,
-            );
-            assert!(budget.allows(1 << 20, Duration::ZERO));
-            budget.record(1 << 20);
-            assert!(!budget.allows(1, Duration::ZERO));
-        }
+    fn default_mobile_budget_reduces_uploads_when_frame_time_is_high() {
+        let mut slow = UploadBudget::with_frame_state(
+            0,
+            0,
+            true,
+            Duration::from_millis(30),
+            Duration::from_millis(24),
+            false,
+        );
+        slow.record(1 << 20);
+        assert!(!slow.allows(1, Duration::from_millis(1)));
+
+        let mut steady = UploadBudget::with_frame_state(
+            0,
+            0,
+            true,
+            Duration::from_millis(8),
+            Duration::from_millis(12),
+            false,
+        );
+        steady.record(1 << 20);
+        assert!(steady.allows(1, Duration::from_millis(1)));
     }
 
     #[test]
-    fn interactive_mobile_frames_use_a_smaller_upload_window() {
-        for gpu_batching in [false, true] {
-            let mut budget = UploadBudget::with_frame_state_for_path(
-                0,
-                4 << 20,
-                true,
-                Duration::from_millis(16),
-                Duration::from_millis(16),
-                true,
-                gpu_batching,
-            );
-            let interactive_limit = if gpu_batching { 2 << 20 } else { 1 << 20 };
-            assert!(budget.allows(interactive_limit, Duration::ZERO));
-            budget.record(interactive_limit);
-            assert!(!budget.allows(1, Duration::ZERO));
-        }
+    fn mobile_uploads_reserve_headroom_for_a_90_fps_target() {
+        let mut near_target = UploadBudget::with_frame_state(
+            0,
+            0,
+            true,
+            Duration::from_millis(8),
+            Duration::from_micros(10_500),
+            false,
+        );
+        near_target.record(1 << 20);
+        assert!(!near_target.allows(1, Duration::from_millis(1)));
+
+        let mut at_target = UploadBudget::with_frame_state(
+            0,
+            0,
+            true,
+            Duration::from_millis(8),
+            Duration::from_millis(9),
+            false,
+        );
+        at_target.record(1 << 20);
+        assert!(at_target.allows(1, Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn explicit_large_budget_is_the_only_mobile_boost() {
+        let mut default = UploadBudget::with_frame_state(
+            0,
+            0,
+            true,
+            Duration::from_millis(30),
+            Duration::from_millis(24),
+            false,
+        );
+        default.record(1 << 20);
+        assert!(!default.allows(1, Duration::ZERO));
+
+        let mut boosted = UploadBudget::with_frame_state(
+            0,
+            4 << 20,
+            true,
+            Duration::from_millis(30),
+            Duration::from_millis(24),
+            false,
+        );
+        boosted.record(1 << 20);
+        assert!(boosted.allows(1, Duration::ZERO));
     }
 
     #[test]

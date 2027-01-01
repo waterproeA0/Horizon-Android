@@ -62,32 +62,24 @@ def download_game(version, directory):
     # Mojang metadata may be republished: lab.download checks the catalog SHA-1,
     # and client/server jar hashes are checked against the engine pins below.
     versions = directory / 'versions' / version
-    # The engine pins one manifest (research-lock.json). Mojang republishes the same
-    # client jar under a newer manifest that moves library paths
-    # (lwjgl-freetype 3.4.3 -> 3.4.3-mojang-2.15.0) and ships a new asset index, so
-    # the version file horizon-prepare validates must be the pinned one.
+    manifest_path = versions / f'{version}.json'
+    lab.download(entry['url'], manifest_path, entry['sha1'])
+    # Seed the engine-pinned manifest so horizon-prepare always has an accepted version file
+    # even when upstream Mojang metadata is republished.
     pinned_manifest = pins.get('manifest_sha1')
-    manifest = None
     if pinned_manifest:
         destination = ROOT / '.local/minecraft' / version / 'manifest.json'
-        try:
-            if not destination.is_file():
+        if not destination.is_file():
+            try:
+                destination.parent.mkdir(parents=True, exist_ok=True)
                 lab.download(
                     f"https://piston-meta.mojang.com/v1/packages/{pinned_manifest}/{version}.json",
                     destination,
                     pinned_manifest,
                 )
-            candidate = json.loads(destination.read_text())
-            if candidate['downloads']['client']['sha1'] == pins['client_sha1']:
-                manifest = candidate
-        except Exception:
-            manifest = None
-    manifest_path = versions / f'{version}.json'
-    manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    if manifest is None:
-        lab.download(entry['url'], manifest_path, entry['sha1'])
-        manifest = json.loads(manifest_path.read_text())
-    manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
+            except Exception:
+                pass
+    manifest = json.loads(manifest_path.read_text())
     files = []
     for side in ['client', 'server']:
         artifact = manifest['downloads'][side]

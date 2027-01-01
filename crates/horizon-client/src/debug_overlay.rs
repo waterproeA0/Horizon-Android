@@ -216,6 +216,8 @@ pub fn scale(
 }
 
 /// Android exposes an explicit text-size control independently of its touch HUD.
+/// Auto (0) targets roughly twice the normal GUI text size, while -1 keeps
+/// the vanilla GUI scale and 1..=6 remain explicit pixel-size choices.
 pub fn touch_scale(
     framebuffer: [i32; 2],
     gui_scale: i32,
@@ -223,10 +225,14 @@ pub fn touch_scale(
     unicode: bool,
     gui_size: [i32; 2],
 ) -> (f32, [i32; 2]) {
-    if option <= 0 {
+    if option == -1 {
         return scale(framebuffer, gui_scale, option, unicode, gui_size);
     }
-    let pixels = option.clamp(1, 6);
+    let pixels = if option == 0 {
+        gui_scale.saturating_mul(2).clamp(2, 6)
+    } else {
+        option.clamp(1, 6)
+    };
     (
         pixels as f32 / gui_scale.max(1) as f32,
         [framebuffer[0] / pixels, framebuffer[1] / pixels],
@@ -708,6 +714,22 @@ mod tests {
         assert_eq!(
             scale([1920, 1080], 3, -1, false, [640, 360]),
             (1.0, [640, 360])
+        );
+    }
+
+    #[test]
+    fn automatic_touch_debug_scale_is_readable_and_independent_of_the_hud() {
+        assert_eq!(
+            touch_scale([2560, 1182], 2, 0, false, [1280, 591]),
+            (2.0, [640, 295])
+        );
+        assert_eq!(
+            touch_scale([2560, 1182], 3, 0, false, [853, 394]),
+            (2.0, [426, 197])
+        );
+        assert_eq!(
+            touch_scale([2560, 1182], 2, -1, false, [1280, 591]),
+            (1.0, [1280, 591])
         );
     }
 

@@ -176,15 +176,10 @@ outside the render thread and reports success or failure in game chat.
 ## Rendering, sound and vibration
 
 The launcher exposes actual engine paths: **Vulkan / GPU batching**,
-**Vulkan / compatibility** and experimental **OpenGL ES**. Fresh 64-bit Android
-profiles default to OpenGL ES; ARMv7 compatibility builds retain their legacy
-selection. Compatibility mode uses direct terrain draws for drivers with rendering
-issues. GLES needs ES 3.0+ and the texture/shader limits required by the engine.
+**Vulkan / compatibility** and experimental **OpenGL ES**. Compatibility mode
+uses direct terrain draws for drivers with rendering issues. GLES needs ES 3.0+
+and the texture/shader limits required by the engine; 32-bit builds default to it.
 These modes use the system driver, without bundled ANGLE or Turnip replacements.
-The launcher’s whole-frame resolution scale is independent of the world-only
-resolution setting in the in-game graphics menu. Chunk uploads use frame-time-aware
-budgets: slow frames and active camera/menu interaction reduce upload work, while
-healthy frames retain a higher throughput ceiling.
 
 Resolution, chunks, frame limits, graphics quality and worker budgets remain game
 settings. The launcher does not overwrite them. Its own renderer uses Auto

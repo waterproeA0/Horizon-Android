@@ -1379,11 +1379,6 @@ pub(crate) fn is_powervr_adapter(name: &str, vendor: u32, driver: &str) -> bool 
 fn is_powervr(info: &wgpu::AdapterInfo) -> bool {
     is_powervr_adapter(&info.name, info.vendor, &info.driver)
 }
-/// Conservative Vulkan compatibility mode may try PowerVR's Vulkan driver without
-/// GPU batching. The normal batching path keeps the known-unstable driver blocked.
-fn powervr_vulkan_allowed(name: &str, vendor: u32, driver: &str, compatibility: bool) -> bool {
-    !is_powervr_adapter(name, vendor, driver) || compatibility
-}
 /// A device and what it came from.
 struct Opened {
     instance: wgpu::Instance,
@@ -1599,16 +1594,9 @@ async fn open_backend(
     describe_adapter(&adapter);
     let info = adapter.get_info();
     #[cfg(target_os = "android")]
-    if backends == wgpu::Backends::VULKAN
-        && !powervr_vulkan_allowed(
-            &info.name,
-            info.vendor,
-            &info.driver,
-            crate::android_runtime::compatibility(),
-        )
-    {
+    if backends == wgpu::Backends::VULKAN && is_powervr(&info) {
         return Err(NoDevice::Failed(format!(
-            "{name}: PowerVR/IMG Vulkan driver ({}) is disabled in GPU-batching mode; select Vulkan / compatibility to try the conservative path",
+            "{name}: PowerVR/IMG Vulkan driver ({}) is unstable on Android; falling back to OpenGL ES",
             info.name
         )));
     }
@@ -9805,14 +9793,6 @@ mod tests {
         ));
         assert!(!is_powervr_adapter("Mali-G57 MC2", 0x13b5, "ARM"));
     }
-    #[test]
-    fn power_vr_vulkan_is_only_allowed_in_compatibility_mode() {
-        use super::powervr_vulkan_allowed;
-        assert!(!powervr_vulkan_allowed("IMG BXM-8-256", 0x1010, "PowerVR DDK", false));
-        assert!(powervr_vulkan_allowed("IMG BXM-8-256", 0x1010, "PowerVR DDK", true));
-        assert!(powervr_vulkan_allowed("Mali-G57 MC2", 0x13b5, "ARM", false));
-    }
-
     #[test]
     fn auto_tries_vulkan_then_directx_12_then_opengl() {
         use super::{GraphicsApi, backend_order};
