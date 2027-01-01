@@ -42,6 +42,7 @@
 *.aab
 *.keystore
 *.jks
+!packaging/android/dev-debug.keystore
 .env
 .env.*
 !.env.example
