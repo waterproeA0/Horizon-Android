@@ -19,6 +19,10 @@ on:
       - 'THIRD_PARTY_NOTICES.md'
   workflow_dispatch:
     inputs:
+      all_abis:
+        description: Also build ARMv7, x86 and x86_64
+        type: boolean
+        default: false
       profile:
         description: Build profile (fast skips ThinLTO and is much quicker)
         type: choice
