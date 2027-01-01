@@ -83,6 +83,7 @@ def download_game(version, directory):
         except Exception:
             manifest = None
     manifest_path = versions / f'{version}.json'
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
     if manifest is None:
         lab.download(entry['url'], manifest_path, entry['sha1'])
         manifest = json.loads(manifest_path.read_text())
