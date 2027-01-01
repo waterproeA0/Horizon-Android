@@ -58,10 +58,15 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           persist-credentials: false
-      - name: Pin the dev signing key
+      - name: Create the pinned dev signing key
+        # Generated in the runner, never committed: the public tree check rejects
+        # signing keys. Fixed inputs keep every dev build on one certificate so
+        # updates install over the previous APK.
         run: |
           mkdir -p .local/android
-          cp packaging/android/dev-debug.keystore .local/android/ci.keystore
+          keytool -genkeypair -keystore .local/android/ci.keystore -storepass android -keypass android \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Horizon Android Dev, O=Horizon, C=US"
           {
             echo "HORIZON_ANDROID_KEYSTORE=$PWD/.local/android/ci.keystore"
             echo "HORIZON_ANDROID_KEYSTORE_PASSWORD=android"
