@@ -50,44 +50,19 @@ jobs:
         with:
           persist-credentials: false
       - name: Restore the CI signing identity
+        # The dev channel generates its pinned key below, so this stays skipped.
+        if: ${{ false }}
         env:
           DEV_KEYSTORE: ${{ secrets.ANDROID_DEV_KEYSTORE_BASE64 }}
           RELEASE_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-        run: |
-          python3 - <<'PY'
-          import base64, os
-          from pathlib import Path
-          # A dedicated dev key wins when the repository has one; otherwise the release
-          # key signs dev builds too (the .dev package is a separate app, so the
-          # certificate is the only thing the APK carries -- never the key itself).
-          dev = os.environ.get('DEV_KEYSTORE', '')
-          release = os.environ.get('RELEASE_KEYSTORE', '')
-          if dev:
-              value, password, alias = dev, 'android', 'androiddebugkey'
-          elif release:
-              value = release
-              password = os.environ['RELEASE_KEYSTORE_PASSWORD']
-              alias = os.environ['RELEASE_KEY_ALIAS']
-          else:
-              raise SystemExit('Set ANDROID_KEYSTORE_BASE64 (or ANDROID_DEV_KEYSTORE_BASE64); see docs/android-dev-builds.md')
-          path = Path('.local/android/ci.keystore')
-          path.parent.mkdir(parents=True, exist_ok=True)
-          path.write_bytes(base64.b64decode(value, validate=True))
-          path.chmod(0o600)
-          # Gradle resolves a relative storeFile against packaging/android, so pass an
-          # absolute path and the credentials that belong to this keystore.
-          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
-              env.write(f'HORIZON_ANDROID_KEYSTORE={path.resolve()}\n')
-              env.write(f'HORIZON_ANDROID_KEYSTORE_PASSWORD={password}\n')
-              env.write(f'HORIZON_ANDROID_KEY_ALIAS={alias}\n')
-              env.write(f'HORIZON_ANDROID_KEY_PASSWORD={password}\n')
-          PY
+        run: echo "dev channel: signing key generated below"
       - name: Create the pinned dev signing key
         # Generated in the runner, never committed (the public tree check rejects
         # signing keys). Fixed inputs keep every dev build on one certificate so
         # updates install over the previous APK.
+        if: ${{ env.HORIZON_ANDROID_KEYSTORE == '' }}
         run: |
           mkdir -p .local/android
           keytool -genkeypair -keystore .local/android/ci.keystore -storepass android -keypass android \
